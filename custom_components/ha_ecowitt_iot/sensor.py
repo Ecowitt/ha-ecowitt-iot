@@ -754,14 +754,14 @@ IOT_SENSOR_DESCRIPTIONS = (
 )
 
 
-def async_remove_old_sub_device(hass: HomeAssistant) -> None:
+def async_remove_old_sub_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """删除旧的子设备"""
 
     device_reg = dr.async_get(hass)
 
     prefixes = SubSensorname.prefixes
     deviceid = []
-    for dev in device_reg.devices.values():
+    for dev in dr.async_entries_for_config_entry(device_reg, entry.entry_id):
         if not dev.identifiers:
             continue
         for identifier in dev.identifiers:
@@ -799,7 +799,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """Set up sensor entities based on a config entry."""
-    async_remove_old_sub_device(hass)
+    async_remove_old_sub_device(hass, entry)
 
     coordinator = hass.data[DOMAIN][entry.entry_id]
     registered_main: set[str] = set()
@@ -969,20 +969,18 @@ class MainDevEcowittSensor(
     ) -> None:
         """Initialize."""
         super().__init__(coordinator)
+        # adding mac address as connection info
+        mac = coordinator.data["mac"]
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{device_name}")},
             manufacturer="Ecowitt",
             name=f"{device_name}",
             model=coordinator.data["ver"],
             configuration_url=f"http://{coordinator.config_entry.data[CONF_HOST]}",
+            connections=(
+                {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))} if mac else None
+            ),
         )
-
-        # adding mac address as connection info
-        mac = coordinator.data["mac"]
-        if mac:
-            self._attr_device_info["connections"] = {
-                (dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))
-            }
 
         self._attr_unique_id = f"{device_name}_{description.key}"
         self.entity_description = description
