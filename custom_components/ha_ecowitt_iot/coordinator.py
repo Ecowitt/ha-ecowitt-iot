@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
+    CONF_AUTO_RESTART,
     CONF_FIRMWARE_CHECK,
     CONF_MAC,
     CONF_SENSOR_ID_MAP,
@@ -56,6 +57,21 @@ _IDENTITY_MISMATCH = "mismatch"
 _IDENTITY_UPGRADE_REJECT = "upgrade_reject"
 _IDENTITY_UPGRADE_BIND = "upgrade_bind"
 
+# 仅这些配置项变化才需要重载集成；CONF_SENSOR_ID_MAP 是轮询中自动学习的缓存，
+# 持久化时不应触发重载（否则会与动态实体创建竞态导致新传感器实体冻结，Issue #100）。
+_RELOAD_RELEVANT_KEYS = (
+    CONF_HOST,
+    CONF_UPDATE_INTERVAL,
+    CONF_FIRMWARE_CHECK,
+    CONF_AUTO_RESTART,
+    CONF_MAC,
+)
+
+
+def entry_reload_signature(entry: ConfigEntry) -> tuple[Any, ...]:
+    """返回影响集成重载的配置快照."""
+    return tuple(entry.data.get(key) for key in _RELOAD_RELEVANT_KEYS)
+
 
 class EcowittDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Define an object to hold Ecowitt data."""
@@ -73,6 +89,7 @@ class EcowittDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=update_interval)
         )
         self.config_entry = config_entry
+        self._reload_signature = entry_reload_signature(config_entry)
         self.recovery = async_get_recovery(hass, config_entry)
         self.api = API(
             self.config_entry.data[CONF_HOST], session=async_get_clientsession(hass)
@@ -93,6 +110,11 @@ class EcowittDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         # 已发送过变更通知的传感器 key，避免反复告警
         self._sensor_change_notified: set[str] = set()
+
+    @property
+    def reload_signature(self) -> tuple[Any, ...]:
+        """Return the reload-relevant config snapshot taken at setup."""
+        return self._reload_signature
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:

@@ -10,6 +10,6 @@
   "issue_tracker": "https://github.com/Ecowitt/ha-ecowitt-iot/issues",
   "requirements": ["wittiot==1.0.46"],
   "ssdp": [],
-  "version": "1.0.0",
+  "version": "1.0.43",
   "zeroconf": []
 }

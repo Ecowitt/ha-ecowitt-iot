@@ -18,7 +18,7 @@ except ImportError:  # HA < 2023.12
 from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN
-from .coordinator import EcowittDataUpdateCoordinator
+from .coordinator import EcowittDataUpdateCoordinator, entry_reload_signature
 from .recovery import DATA_RECOVERY, async_get_recovery
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,7 +85,20 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry when configuration changes."""
+    """Reload config entry when configuration changes.
+
+    仅与集成配置相关的字段变化才重载；sensor_id_map 等运行期缓存更新不重载，
+    否则会与传感器动态创建实体竞态，导致新传感器冻结（Issue #100）。
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if (
+        coordinator is not None
+        and coordinator.reload_signature == entry_reload_signature(entry)
+    ):
+        _LOGGER.debug(
+            "Skipping reload for %s: only non-config data changed", entry.entry_id
+        )
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

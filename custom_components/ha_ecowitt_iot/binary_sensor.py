@@ -5,7 +5,7 @@ from homeassistant.components.binary_sensor import (
 )
 import dataclasses
 from typing import Any, Final
-from wittiot import MultiSensorInfo, WittiotDataTypes
+from wittiot import WittiotDataTypes
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_HOST,
@@ -58,135 +58,116 @@ IOT_BINARYSENSOR_DESCRIPTIONS = (
 )
 
 
+def _collect_main_binary_sensors(
+    coordinator: EcowittDataUpdateCoordinator,
+    device_name: str,
+    registered: set[str],
+) -> list["MainDevEcowittBinarySensor"]:
+    """构建尚未注册的主设备二进制传感器."""
+    entities: list[MainDevEcowittBinarySensor] = []
+    for desc in BINARYSENSOR_DESCRIPTIONS:
+        if desc.key in coordinator.data and desc.key not in registered:
+            entities.append(
+                MainDevEcowittBinarySensor(coordinator, device_name, desc)
+            )
+            registered.add(desc.key)
+    return entities
+
+
+def _collect_sub_binary_sensors(
+    coordinator: EcowittDataUpdateCoordinator,
+    device_name: str,
+    registered: set[str],
+) -> list["SubDevEcowittBinarySensor"]:
+    """构建尚未注册的子设备二进制传感器（漏水/电池状态）."""
+    entities: list[SubDevEcowittBinarySensor] = []
+    for key in coordinator.data:
+        if key in registered:
+            continue
+        info = coordinator.api.sensor_info.get(key)
+        if info is None or info["data_type"] not in LEAK_DETECTION_SENSOR:
+            continue
+        mapping = LEAK_DETECTION_SENSOR[info["data_type"]]
+        description = dataclasses.replace(mapping, key=key, name=info["name"])
+        entities.append(
+            SubDevEcowittBinarySensor(
+                coordinator, device_name, info["dev_type"], description
+            )
+        )
+        registered.add(key)
+    return entities
+
+
+def _collect_iot_binary_sensors(
+    coordinator: EcowittDataUpdateCoordinator,
+    device_name: str,
+    registered: set[str],
+) -> list["IotDeviceBinarySensor"]:
+    """构建尚未注册的 IoT 子设备二进制传感器."""
+    if "iot_list" not in coordinator.data:
+        return []
+    desc_map = {desc.key: desc for desc in IOT_BINARYSENSOR_DESCRIPTIONS}
+    entities: list[IotDeviceBinarySensor] = []
+    for item in coordinator.data["iot_list"]["command"]:
+        nickname = item.get("nickname")
+        if nickname is None:
+            continue
+        for key in list(item):
+            if key not in desc_map:
+                continue
+            desc = desc_map[key]
+            composed_key = f"{nickname}_{desc.key}"
+            if composed_key in registered:
+                continue
+            entities.append(
+                IotDeviceBinarySensor(
+                    coordinator=coordinator,
+                    device_id=nickname,
+                    description=dataclasses.replace(desc, key=composed_key),
+                    unique_id=device_name,
+                )
+            )
+            registered.add(composed_key)
+    return entities
+
+
 # 在设备设置函数中创建实体
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """设置二进制传感器平台."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
-
-    # 添加普通传感器
+    device_name = entry.unique_id
     registered_main: set[str] = set()
-    async_add_entities(
-        MainDevEcowittBinarySensor(coordinator, entry.unique_id, desc)
-        for desc in BINARYSENSOR_DESCRIPTIONS
-        if desc.key in coordinator.data
-    )
-    for desc in BINARYSENSOR_DESCRIPTIONS:
-        if desc.key in coordinator.data:
-            registered_main.add(desc.key)
-
-    # Subdevice Data
-    binary_sensors: list[SubDevEcowittBinarySensor] = []
     registered_sub: set[str] = set()
-    for key in coordinator.data:
-        if key in coordinator.api.sensor_info and coordinator.api.sensor_info[key][
-            "data_type"
-        ] in (WittiotDataTypes.LEAK, WittiotDataTypes.BATTERY_BINARY):
-            mapping = LEAK_DETECTION_SENSOR[
-                coordinator.api.sensor_info[key]["data_type"]
-            ]
-            description = dataclasses.replace(
-                mapping,
-                key=key,
-                name=coordinator.api.sensor_info[key]["name"],
-            )
-            binary_sensors.append(
-                SubDevEcowittBinarySensor(
-                    coordinator,
-                    entry.unique_id,
-                    coordinator.api.sensor_info[key]["dev_type"],
-                    description,
-                )
-            )
-            registered_sub.add(key)
-    async_add_entities(binary_sensors)
+    registered_iot: set[str] = set()
 
-    if "iot_list" in coordinator.data:
-        iot_sensors: list[IotDeviceBinarySensor] = []
-        desc_map = {desc.key: desc for desc in IOT_BINARYSENSOR_DESCRIPTIONS}
-        iot_data = coordinator.data["iot_list"]
-        commands = iot_data["command"]
-        registered_iot: set[str] = set()
-        for i, item in enumerate(commands):
-            nickname = item.get("nickname")
-            if nickname is None:
-                continue
-            for key in list(item):
-                if key in desc_map:
-                    desc = desc_map[key]
-                    device_desc = dataclasses.replace(
-                        desc,
-                        key=f"{nickname}_{desc.key}",
-                        # name=f"{device_info.get('name', f'设备 {device_id}')} {desc.name}",
-                    )
-                    # 添加到实体列表
-                    iot_sensors.append(
-                        IotDeviceBinarySensor(
-                            coordinator=coordinator,
-                            device_id=nickname,
-                            description=device_desc,
-                            unique_id=entry.unique_id,
-                        )
-                    )
-                    registered_iot.add(f"{nickname}_{desc.key}")
-        async_add_entities(iot_sensors)
-    else:
-        registered_iot = set()
+    initial_entities: list[BinarySensorEntity] = []
+    initial_entities.extend(
+        _collect_main_binary_sensors(coordinator, device_name, registered_main)
+    )
+    initial_entities.extend(
+        _collect_sub_binary_sensors(coordinator, device_name, registered_sub)
+    )
+    initial_entities.extend(
+        _collect_iot_binary_sensors(coordinator, device_name, registered_iot)
+    )
+    async_add_entities(initial_entities)
+
     async def _process_new_data() -> None:
         new_entities: list[BinarySensorEntity] = []
-        for desc in BINARYSENSOR_DESCRIPTIONS:
-            if desc.key in coordinator.data and desc.key not in registered_main:
-                new_entities.append(MainDevEcowittBinarySensor(coordinator, entry.unique_id, desc))
-                registered_main.add(desc.key)
-        for key in coordinator.data:
-            if key in coordinator.api.sensor_info:
-                info = coordinator.api.sensor_info[key]
-                if info["data_type"] in (WittiotDataTypes.LEAK, WittiotDataTypes.BATTERY_BINARY):
-                    if key not in registered_sub:
-                        mapping = LEAK_DETECTION_SENSOR[info["data_type"]]
-                        description = dataclasses.replace(
-                            mapping,
-                            key=key,
-                            name=info["name"],
-                        )
-                        new_entities.append(
-                            SubDevEcowittBinarySensor(
-                                coordinator,
-                                entry.unique_id,
-                                info["dev_type"],
-                                description,
-                            )
-                        )
-                        registered_sub.add(key)
-        if "iot_list" in coordinator.data:
-            desc_map = {desc.key: desc for desc in IOT_BINARYSENSOR_DESCRIPTIONS}
-            iot_data = coordinator.data["iot_list"]
-            commands = iot_data["command"]
-            for i, item in enumerate(commands):
-                nickname = item.get("nickname")
-                if nickname is None:
-                    continue
-                for key in list(item):
-                    if key in desc_map:
-                        desc = desc_map[key]
-                        composed_key = f"{nickname}_{desc.key}"
-                        if composed_key not in registered_iot:
-                            device_desc = dataclasses.replace(
-                                desc,
-                                key=composed_key,
-                            )
-                            new_entities.append(
-                                IotDeviceBinarySensor(
-                                    coordinator=coordinator,
-                                    device_id=nickname,
-                                    description=device_desc,
-                                    unique_id=entry.unique_id,
-                                )
-                            )
-                            registered_iot.add(composed_key)
+        new_entities.extend(
+            _collect_main_binary_sensors(coordinator, device_name, registered_main)
+        )
+        new_entities.extend(
+            _collect_sub_binary_sensors(coordinator, device_name, registered_sub)
+        )
+        new_entities.extend(
+            _collect_iot_binary_sensors(coordinator, device_name, registered_iot)
+        )
         if new_entities:
             async_add_entities(new_entities)
+
     coordinator.async_add_listener(lambda: hass.async_create_task(_process_new_data()))
 
 
