@@ -61,16 +61,15 @@ class EcowittFirmwareUpdateEntity(CoordinatorEntity[EcowittDataUpdateCoordinator
         """Initialize update entity."""
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_firmware"
+        mac = coordinator.data.get("mac")
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{device_name}")},
             manufacturer="Ecowitt",
             name=f"{device_name}",
             model=coordinator.data.get("ver"),
             configuration_url=f"http://{coordinator.config_entry.data[CONF_HOST]}",
+            connections={(dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))} if mac else None,
         )
-        mac = coordinator.data.get("mac")
-        if mac:
-            self._attr_device_info["connections"] = {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))}
 
     @property
     def available(self) -> bool:
